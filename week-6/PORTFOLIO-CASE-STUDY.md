@@ -47,7 +47,7 @@ Move plan generation into CI with OIDC so no credentials are stored anywhere. Ad
 
 The value of the gate is the block, not the catch.
 
-Nearly every control I have tested in eight years of audit work was detective. Sampling, reviewing, reporting on what already happened. A caught mistake is still a mistake that was made, and the remediation is a separate effort with its own owner, its own timeline, and its own chance of slipping. The finding is the beginning of work, not the end of it.
+Nearly every control I have tested in 6+ years of audit work was detective. Sampling, reviewing, reporting on what already happened. A caught mistake is still a mistake that was made, and the remediation is a separate effort with its own owner, its own timeline, and its own chance of slipping. The finding is the beginning of work, not the end of it.
 
 When the gate blocks a merge, the non-compliant configuration never enters the system. There is no finding to write, no owner to assign, no remediation to track, and no window during which production is out of compliance while the paperwork moves. The control does not report on the failure. It prevents the failure from occurring.
 
