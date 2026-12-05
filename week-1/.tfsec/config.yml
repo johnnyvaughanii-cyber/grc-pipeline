@@ -1,0 +1,3 @@
+# SSE-S3 (AES256) accepted until customer-managed KMS keys are added in the capstone.
+exclude:
+  - aws-s3-encryption-customer-key
