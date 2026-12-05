@@ -1,6 +1,7 @@
-# grc-gate: run the policy gate on every pull request.
-# This is a skeleton. The steps marked TODO are yours to write. The brief on
-# Patreon explains what each one does and why.
+# grc-gate: runs on every pull request to main.
+# Lab 4.3: AWS access through OIDC (no stored keys), Terraform plan generated
+# in CI, Conftest policy gate, and tfsec scan.
+# Week 4 / Lab 4.4: evidence is hashed, signed with Cosign (keyless), and uploaded.
 name: grc-gate
 
 on:
@@ -11,13 +12,41 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  id-token: write
+  id-token: write   # required for AWS OIDC and Cosign keyless signing
+
+env:
+  AWS_REGION: us-east-1
+  TF_WORKING_DIR: week-1
 
 jobs:
   grc-gate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.6.6
+          terraform_wrapper: false
+
+      - name: Terraform plan
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set -o pipefail
+          mkdir -p ../evidence
+          terraform init -input=false
+          terraform validate
+          terraform plan -out=tfplan -input=false -no-color \
+            -var="project_name=grc-challenge" -var="environment=dev" | tee ../evidence/plan.txt
+          terraform show -json tfplan > ../evidence/plan.json
+
       - name: Install Conftest
         run: |
           CONFTEST_VERSION=0.69.0
@@ -25,49 +54,73 @@ jobs:
           tar xzf "conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
           sudo mv conftest /usr/local/bin
           conftest --version
+
       - name: Run policy gate
         run: |
           set -o pipefail
-          mkdir -p evidence
-          conftest test week-3/evidence/plan.json \
+          conftest test evidence/plan.json \
             --policy week-2/policies \
             --namespace compliance.sc28_aws \
             --namespace compliance.ac3_aws \
             --namespace compliance.cm6_aws \
             --output json | tee evidence/conftest-results.json || echo "GATE_FAILED=true" >> "$GITHUB_ENV"
+
+      - name: Install tfsec
+        if: always()
+        run: |
+          curl -fsSL https://github.com/aquasecurity/tfsec/releases/download/v1.28.14/tfsec-linux-amd64 -o tfsec
+          sudo install tfsec /usr/local/bin/tfsec
+          tfsec --version
+
+      - name: tfsec scan
+        if: always()
+        run: |
+          mkdir -p evidence
+          # week-1/.tfsec/config.yml excludes aws-s3-encryption-customer-key (SSE-S3 accepted until KMS keys are added).
+          tfsec "$TF_WORKING_DIR" --format sarif --out evidence/tfsec.sarif || true
+          tfsec "$TF_WORKING_DIR" --minimum-severity HIGH --no-colour || echo "SCAN_FAILED=true" >> "$GITHUB_ENV"
+
       - name: Bundle evidence and hash it
         if: always()
         run: |
           tar czf evidence-bundle.tar.gz evidence/ week-5/evidence/
           sha256sum evidence-bundle.tar.gz > evidence-bundle.tar.gz.sha256
           cat evidence-bundle.tar.gz.sha256
-      - name: Sign evidence bundle
+
+      - name: Install Cosign
         if: always()
         uses: sigstore/cosign-installer@v3
+
       - name: Cosign sign
         if: always()
         run: |
           cosign sign-blob --yes \
             --bundle evidence-bundle.tar.gz.sig.bundle \
             evidence-bundle.tar.gz
+
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: grc-gate-evidence
+          name: grc-evidence-${{ github.run_id }}
+          retention-days: 90
           path: |
             evidence/
             evidence-bundle.tar.gz
             evidence-bundle.tar.gz.sha256
             evidence-bundle.tar.gz.sig.bundle
+
       - name: Fail if the gate failed
         if: always()
         run: |
+          FAIL=0
           if [ "${GATE_FAILED:-false}" = "true" ]; then
             echo "Policy violations detected. See evidence/conftest-results.json."
-            exit 1
+            FAIL=1
           fi
-          echo "All policies passed."
-
-      # STRETCH: instead of a committed plan.json, assume an AWS role via OIDC
-      #          (no stored keys) and generate the plan in CI. See the brief.
+          if [ "${SCAN_FAILED:-false}" = "true" ]; then
+            echo "tfsec found HIGH or CRITICAL issues. See evidence/tfsec.sarif."
+            FAIL=1
+          fi
+          if [ "$FAIL" -eq 1 ]; then exit 1; fi
+          echo "All policies passed. tfsec found no HIGH or CRITICAL issues."
